@@ -25,26 +25,41 @@ public final class UserDAO {
         }
     }
 
-    boolean criarAdminInicial() throws SQLException {
+    /**
+     * Cria o admin inicial quando nao ha nenhum admin. Se user "admin" ou
+     * email "admin@admin.com" ja existirem (banco antigo), nao cria nem
+     * promove ninguem: devolve o aviso para o log (regra 3.15, v2.9).
+     */
+    Optional<String> criarAdminInicial() throws SQLException {
         try (Connection conexao = banco.abrir()) {
             conexao.setAutoCommit(false);
             try {
-                boolean existeAdmin;
-                try (PreparedStatement comando = conexao.prepareStatement("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1");
-                        ResultSet resultado = comando.executeQuery()) {
-                    existeAdmin = resultado.next();
-                }
-                if (existeAdmin) {
+                if (existeAdmin(conexao)) {
                     conexao.setAutoCommit(true);
-                    return false;
+                    return Optional.empty();
                 }
-                inserir(conexao, "admin", "admin@campus.com", SenhaHash.criar("admin123"), "admin", Datas.agora());
-                conexao.setAutoCommit(true);
-                return true;
+                try {
+                    inserir(conexao, "admin", "admin@admin.com", SenhaHash.criar("admin"), "admin", Datas.agora());
+                    conexao.setAutoCommit(true);
+                    return Optional.of(comum.Mensagens.ADMIN_INICIAL);
+                } catch (SQLException ex) {
+                    conexao.rollback();
+                    if (BancoDAO.violacaoUnicidade(ex)) {
+                        return Optional.of(comum.Mensagens.ADMIN_INICIAL_CONFLITO);
+                    }
+                    throw ex;
+                }
             } catch (SQLException | RuntimeException ex) {
                 BancoDAO.rollback(conexao, ex);
                 throw ex;
             }
+        }
+    }
+
+    private static boolean existeAdmin(Connection conexao) throws SQLException {
+        try (PreparedStatement comando = conexao.prepareStatement("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1");
+                ResultSet resultado = comando.executeQuery()) {
+            return resultado.next();
         }
     }
 

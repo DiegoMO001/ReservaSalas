@@ -6,15 +6,37 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.ArrayList;
+import java.util.List;
 import servidor.modelo.SenhaHash;
 import servidor.modelo.Sessao;
 import servidor.modelo.Usuario;
 
 public final class SessionDAO {
+    public record UsuarioLogado(String user, String email, String role, Instant ultimoUso) { }
     private final BancoDAO banco;
 
     public SessionDAO(BancoDAO banco) {
         this.banco = banco;
+    }
+
+    /** Consulta local para a GUI: nao renova nem cria sessoes. */
+    public List<UsuarioLogado> listarLogados(Instant agora) throws SQLException {
+        try (Connection conexao = banco.abrir(); PreparedStatement comando = conexao.prepareStatement("""
+                SELECT u.user, u.email, u.role, s.last_used FROM sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.invalidated = 0 AND s.last_used > ? ORDER BY u.user
+                """)) {
+            comando.setLong(1, agora.minus(Sessao.VALIDADE).toEpochMilli());
+            try (ResultSet resultado = comando.executeQuery()) {
+                List<UsuarioLogado> lista = new ArrayList<>();
+                while (resultado.next()) {
+                    lista.add(new UsuarioLogado(resultado.getString("user"), resultado.getString("email"),
+                            resultado.getString("role"), Instant.ofEpochMilli(resultado.getLong("last_used"))));
+                }
+                return lista;
+            }
+        }
     }
 
     public Optional<Sessao> criarSeLivre(long userId, Instant agora) throws SQLException {
@@ -120,6 +142,19 @@ public final class SessionDAO {
                 PreparedStatement comando = conexao.prepareStatement("UPDATE sessions SET invalidated = 1 WHERE user_id = ? AND invalidated = 0")) {
             comando.setLong(1, userId);
             return comando.executeUpdate();
+        }
+    }
+
+    public Optional<String> tokenAtivoDoUsuario(long userId, Instant agora) throws SQLException {
+        try (Connection conexao = banco.abrir(); PreparedStatement comando = conexao.prepareStatement("""
+                SELECT token FROM sessions
+                WHERE user_id = ? AND invalidated = 0 AND last_used > ? ORDER BY last_used DESC LIMIT 1
+                """)) {
+            comando.setLong(1, userId);
+            comando.setLong(2, agora.minus(Sessao.VALIDADE).toEpochMilli());
+            try (ResultSet resultado = comando.executeQuery()) {
+                return resultado.next() ? Optional.of(resultado.getString("token")) : Optional.empty();
+            }
         }
     }
 

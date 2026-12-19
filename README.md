@@ -1,101 +1,133 @@
-# ReservaSalasSimplificada
+# Reserva Salas — Entrega 3
 
-Sistema de console em Java para cadastro e gerenciamento de usuários por TCP, conforme o protocolo de mensagens **2.4.0**. A aplicação possui cliente CLI, servidor TCP, persistência SQLite e Gson 2.14.0.
+Sistema de reservas de salas em Java, com interfaces gráficas Swing no cliente e no servidor,
+comunicação TCP/JSON, Gson 2.14.0 e persistência SQLite. Implementa o protocolo **2.11.0**.
 
-Esta distribuição atende exclusivamente às operações de usuários. Não há cadastro, consulta, alteração ou remoção de salas, reservas ou disponibilidade.
+Contrato: [documentação da turma](https://pedrosalvatori.github.io/protocolo-reserva-salas/).
+A cópia do YAML consultada em 30/11/2026 está em [protocolo/asyncapi.yaml](protocolo/asyncapi.yaml).
+O cruzamento com a avaliação está em [Relatorios/ENTREGA3.md](Relatorios/ENTREGA3.md).
 
-## Protocolo
+## Executar no NetBeans
 
-[Protocolo](https://pedrosalvatori.github.io/protocolo-reserva-salas/#/salas/read_room)
+1. Use **File > Open Project** e selecione `ReservaSalasSimplificada`, a pasta com `build.xml` e `nbproject`.
+2. Configure um **JDK 18 ou superior** e execute **Clean and Build**.
+3. Em `src/servidor`, clique com o botão direito em **ServidorMain.java > Run File**.
+4. Em `src/cliente`, clique com o botão direito em **ClienteMain.java > Run File**.
+5. Informe o IP e a porta do servidor. No mesmo computador, use `127.0.0.1`.
 
-## Cliente e servidor
+Também é possível selecionar as configurações **Servidor** e **Cliente** do projeto e usar **Run**.
+Abra vários clientes para testar a concorrência. O servidor inicia na porta `12345`.
+Para escolher outra porta, clique em **Parar**, altere o campo e clique em **Iniciar**.
 
-Sem login, o cliente oferece: 
-	- **1 Cadastrar**
-	- **2 Login**
-	- **0 Sair**
+## Executar fora do NetBeans
 
-Com login, oferece: 
-	- **9 Ver minha conta**
-	- **10 Atualizar minha conta**
-	- **11 Remover minha conta**
-	- **12 Logout**
-	- **0 Sair**
+O ZIP já inclui o programa compilado. **Extraia o ZIP completo**, mantenha as pastas `dist` e `lib`
+junto dos arquivos `.bat` e execute `servidor.bat` e `cliente.bat`, nessa ordem.
+É necessário ter **Java 18 ou superior** disponível no comando `java`.
+Ou, na pasta do projeto:
 
-Para administradores, oferece:
-	- **24 Listar usuários**
-	- **25 Ler usuário**
-	- **26 Atualizar usuário**
-	- **27 Remover usuário**
+```bat
+java -jar dist\ReservaSalasSimplificada.jar
+java -cp "dist\ReservaSalasSimplificada.jar;lib\*;dist\lib\*" cliente.ClienteMain
+```
 
-O servidor cria automaticamente o administrador inicial com email `admin@campus.com` e senha `admin123`. Altere essa senha após o primeiro acesso.
+As dependências estão em `lib`; o build também copia os JARs para `dist/lib`.
+O ZIP contém código, testes, bibliotecas em `lib` e o programa em `dist/ReservaSalasSimplificada.jar`.
+As cópias de `dist/lib` e a pasta `build` ficam fora do ZIP para mantê-lo abaixo de 20 MB.
+Após alterar o código ou usar **Clean**, execute **Clean and Build** para gerar novamente o programa.
 
-## Comunicação visível e logs
+## Primeiro acesso
 
-Cada troca aparece no CLI do cliente e do servidor com direção, operação, status e identificação da troca. Reconexões, respostas não confirmadas e falhas de comunicação também são informadas.
-
-Os arquivos são criados na pasta de execução: `cliente-log.txt` registra as mensagens do cliente e `servidor-log.txt` registra as mensagens do servidor. Os arquivos usam UTF-8 e recebem novos registros sem apagar os anteriores. Senhas, hashes e salts aparecem como `[oculto]`; tokens são registrados somente com os oito primeiros caracteres. O conteúdo bruto de mensagens inválidas não é gravado.
-
-Exemplo:
+Quando ainda não existe administrador, o servidor cria:
 
 ```text
-2026-10-14 14:00:00 [CLIENTE pid=1234] ENVIADO C -> S troca=3 tentativa=1 {"op":"read_user","token":"1234abcd..."}
-2026-10-14 14:00:00 [CLIENTE pid=1234] RECEBIDO S -> C troca=3 {"op":"read_user_response","status":"200","message":"Consulta realizada com sucesso","user":"joao","email":"joao@email.com","role":"user","created_at":"2026-10-14 13:59:00"}
+E-mail: admin@admin.com
+Senha: admin
 ```
 
-Os logs são registros locais e não alteram o protocolo TCP nem acrescentam mensagens ao socket.
+Contas criadas pelo cadastro recebem o perfil `user`. Se já existir uma conta com usuário `admin`
+ou e-mail `admin@admin.com`, mas nenhum administrador, o servidor registra o conflito e segue sem
+criar ou promover contas, conforme a regra 3.15.
 
-## Execução no Windows
+## Salas e reservas
 
-1. Extraia o projeto e abra a pasta `ReservaSalasSimplificada`.
-2. Instale o JDK 18 ou superior e deixe `java` disponível no PATH.
-3. Execute `servidor.bat`. Pressione Enter para usar a porta 12345.
-4. Em outra janela, execute `cliente.bat`. Pressione Enter para usar `127.0.0.1` e a porta 12345.
-5. Use o menu do cliente.
+- **Salas:** filtre por capacidade e por data/início/fim. A busca por intervalo mostra salas disponíveis;
+  **Mostrar também as indisponíveis** permite consultar as demais.
+- **Agenda do dia:** selecione uma sala para ver horários, situação e quem reservou.
+- **Agenda de todas as salas:** consulte uma data para todas as salas em uma única requisição.
+  Horários livres de hoje que já começaram ficam ocultos. Consultas históricas continuam disponíveis.
+- **Nova reserva:** informe sala, data, início, fim, assunto e participantes. Você pode começar pela
+  lista de salas, pela agenda ou pela aba de reservas.
+- **Minhas reservas:** consulte a lista com filtros de sala/data. Use **Detalhes** ou informe um ID
+  e clique em **Consultar por ID**.
+- **Editar:** o dono pode alterar sala, dia, início, fim, assunto e participantes, mantendo o ID.
+  Se houver conflito, os dados anteriores são preservados. Campos mantidos são enviados como `""`.
+- **Liberar parte do horário:** em **Editar**, antecipe o fim para um fim de aula ainda futuro.
+  Uma reserva em andamento pode manter o início original. O trecho retirado fica disponível após a confirmação.
+- **Cancelar / Liberar sala:** cancela uma reserva ativa e libera todo o intervalo, inclusive se estiver em andamento.
+  Reservas encerradas não podem ser alteradas nem canceladas.
 
-O banco `sistema.db` é criado na pasta de execução do servidor. Os logs são criados na mesma pasta. Para encerrar normalmente, escolha **Logout** ou **0 Sair** no cliente e digite `sair` no servidor.
+Os horários seguem a tabela UTFPR: `2M1`, por exemplo, é segunda-feira, das 07:30 às 08:20.
+Cada sala tem seus próprios horários de funcionamento. O servidor verifica capacidade, estado, funcionamento
+e sobreposição. A consulta de disponibilidade não garante a reserva seguinte.
 
-Comandos equivalentes:
+Na disputa pela mesma sala e horário, apenas uma criação é aceita. A troca de sala bloqueia origem e destino
+em ordem crescente de ID e grava a mudança em uma única atualização. O protocolo permite que o mesmo
+usuário reserve salas diferentes no mesmo horário.
 
-```bat
-java -cp "dist\ReservaSalasSimplificada.jar;dist\lib\*" servidor.ServidorMain
-```
+## Usuários e administração
 
-```bat
-java -cp "dist\ReservaSalasSimplificada.jar;dist\lib\*" cliente.ClienteMain
-```
+**Minha conta** permite consultar, alterar usuário/senha e excluir o cadastro com confirmação de senha.
+O e-mail é imutável. Senha incorreta na exclusão responde 403 e mantém a sessão.
 
-Para usar outro computador, informe no cliente o IP do computador que executa o servidor e a mesma porta TCP.
+O administrador gerencia usuários e salas, consulta todas as reservas e cancela reservas de terceiros.
+Somente o dono altera uma reserva. A autorização usa a whitelist do servidor; alterações de perfil têm
+efeito sem novo login. Permanecem as proteções do último administrador e as exclusões em cascata.
 
-## NetBeans e Ant
+## Servidor, sessões e logs
 
-Abra a pasta `ReservaSalasSimplificada` no NetBeans. O projeto contém `nbproject` e `build.xml`, usa Java 18 e já referencia `lib/gson-2.14.0.jar` e o driver SQLite.
+A janela do servidor mostra **usuários logados**, atualizados automaticamente a cada segundo: usuário,
+e-mail, perfil e última atividade. A lista considera sessões válidas no banco, não apenas sockets abertos.
+Login, logout, expiração, alteração de cadastro e exclusão são refletidos sem atualização manual.
+A consulta local não renova tokens nem envia mensagens aos clientes.
 
-Com Ant instalado, execute na pasta do projeto:
+A sessão expira após 30 minutos sem uso. A conexão pode fechar após 300 segundos inativa sem invalidar
+o token; o cliente reconecta e reenvia. **Encerrar sessão** só termina após a resposta do logout.
+Fechar normalmente o cliente também solicita logout. Interromper o processo à força pode deixar a sessão
+válida até expirar, conforme o protocolo.
+
+As trocas aparecem na aba **Log** do cliente e no log da janela do servidor, além de `cliente-log.txt`
+e `servidor-log.txt`, com senhas e tokens protegidos. O banco `sistema.db` e os logs ficam na pasta de
+execução; os scripts `.bat` usam a pasta do projeto. Não substitua seu banco por um banco de testes.
+
+## Testes
+
+Com Java 18+ e Apache Ant, na pasta do projeto:
 
 ```bat
 ant clean test
-ant run-server
 ```
 
-Em outro terminal:
+As suítes verificam usuários, persistência, protocolo, TCP/JSON, concorrência, reconexão, logs e fluxos Swing.
+Os testes de interface precisam de ambiente gráfico, embora não exibam janelas visíveis.
+Os bancos temporários ficam em `build/test-data`.
+
+No repositório do testador oficial, contra um servidor iniciado:
 
 ```bat
-ant run-client
+node scripts/testar-servidor.mjs 127.0.0.1 12345
 ```
 
-Ou, se preferir, execute diretamente as classes ServidorMain.java e ClienteMain.java. Inicie primeiro o ServidorMain e, em seguida, execute o ClienteMain em outra execução do projeto.
+O testador usa o administrador inicial por padrão. Os resultados desta entrega estão em
+`Relatorios/VALIDACAO-ENTREGA3.txt` e `Relatorios/TESTADOR-OFICIAL-ENTREGA3.txt`.
 
-Os testes criam bancos temporários em `build/test-data` e não usam o banco operacional.
+## Estrutura
 
-## Estrutura do projeto
-
-- `src/cliente`: menus, formulários, comunicação, reconexão e logs do cliente.
-- `src/comum`: mensagens, validação, JSON, datas, framing e registro das trocas.
-- `src/servidor`: servidor TCP, conexões, threads, autorização e logs do servidor.
-- `src/servidor/services`: autenticação e regras de usuários.
-- `src/servidor/dao`: persistência de usuários e sessões.
-- `src/servidor/modelo`: usuário, sessão e hash de senha.
-- `test`: testes de protocolo, persistência, concorrência, cliente e servidor.
-
-O banco da aplicação contém as tabelas `users` e `sessions`. O token é mantido em memória pelo cliente e persistido pelo servidor para permitir reconexão entre sockets.
+- `src/cliente`: Swing, formulários, agendas, TCP e log.
+- `src/servidor`: interface, conexões, serviços, permissões, locks e SQLite.
+- `src/comum`: JSON, validação, mensagens, datas, horários e logs.
+- `lib`: Gson e SQLite JDBC usados na compilação e execução.
+- `dist/ReservaSalasSimplificada.jar`: programa compilado para os arquivos `.bat`.
+- `test`: testes automatizados.
+- `protocolo`: YAML usado na revisão.
+- `Relatorios/ENTREGA3.md`: cobertura dos itens a–n e validação.

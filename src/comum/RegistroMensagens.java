@@ -12,10 +12,13 @@ import java.nio.file.StandardOpenOption;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/** Registro local: nao acrescenta mensagens ao protocolo TCP. */
 public final class RegistroMensagens implements Consumer<String> {
     private static final Set<String> CAMPOS = Set.of("op", "status", "message", "user", "email",
-            "target_user", "role", "created_at", "count");
+            "target_user", "role", "created_at", "count", "room_id", "reservation_id", "name",
+            "capacity", "location", "room_status", "date", "start_time", "end_time", "topic",
+            "participants", "available", "slot", "slot_status");
+    private static final Set<String> LISTAS_TEXTO = Set.of("resources", "slots");
+    private static final Set<String> LISTAS_OBJETOS = Set.of("users", "rooms", "reservations", "agenda");
     private final Path arquivo;
     private final PrintStream console;
     private final String origem;
@@ -44,10 +47,10 @@ public final class RegistroMensagens implements Consumer<String> {
     }
 
     public static String mensagem(JsonObject objeto) {
-        return objeto == null ? "[mensagem invalida; conteudo omitido]" : JsonUtil.escrever(filtrar(objeto, true));
+        return objeto == null ? "[mensagem invalida; conteudo omitido]" : JsonUtil.escrever(filtrar(objeto));
     }
 
-    private static JsonObject filtrar(JsonObject objeto, boolean incluirLista) {
+    private static JsonObject filtrar(JsonObject objeto) {
         JsonObject seguro = new JsonObject();
         for (var campo : objeto.entrySet()) {
             String nome = campo.getKey();
@@ -59,14 +62,17 @@ public final class RegistroMensagens implements Consumer<String> {
                 seguro.addProperty(nome, token.matches("[a-f0-9]{64}") ? token.substring(0, 8) + "..." : "[oculto]");
             } else if (CAMPOS.contains(nome)) {
                 seguro.add(nome, valor.isJsonPrimitive() || valor.isJsonNull() ? valor : new com.google.gson.JsonPrimitive("[tipo invalido]"));
-            } else if (incluirLista && nome.equals("users") && valor.isJsonArray()) {
-                JsonArray usuarios = new JsonArray();
-                for (JsonElement usuario : valor.getAsJsonArray()) {
-                    if (usuario.isJsonObject()) {
-                        usuarios.add(filtrar(usuario.getAsJsonObject(), false));
+            } else if (valor.isJsonArray() && (LISTAS_TEXTO.contains(nome)
+                    || LISTAS_OBJETOS.contains(nome))) {
+                JsonArray itens = new JsonArray();
+                for (JsonElement item : valor.getAsJsonArray()) {
+                    if (item.isJsonObject() && LISTAS_OBJETOS.contains(nome)) {
+                        itens.add(filtrar(item.getAsJsonObject()));
+                    } else if (item.isJsonPrimitive() && LISTAS_TEXTO.contains(nome)) {
+                        itens.add(item);
                     }
                 }
-                seguro.add("users", usuarios);
+                seguro.add(nome, itens);
             }
         }
         return seguro;

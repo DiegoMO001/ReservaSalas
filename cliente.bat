@@ -1,5 +1,11 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-java -cp "dist\ReservaSalasSimplificada.jar;dist\lib\*" cliente.ClienteMain
+if not exist "dist\ReservaSalasSimplificada.jar" (
+    echo Arquivo dist\ReservaSalasSimplificada.jar nao encontrado.
+    echo Extraia o ZIP completo ou execute Clean and Build no NetBeans.
+    pause
+    exit /b 1
+)
+java -cp "dist\ReservaSalasSimplificada.jar;lib\*;dist\lib\*" cliente.ClienteMain
 pause

@@ -27,13 +27,20 @@
                 <pathelement location="${dist.jar}"/>
             </classpath>
         </javac>
-        <jar destfile="${build.dir}/testes.jar" basedir="${test.classes.dir}"/>
         <java classname="servidor.dao.TestesUsuarios" fork="true" failonerror="true">
             <arg value="${test.data.dir}"/>
             <classpath>
                 <path refid="dependencias"/>
                 <pathelement location="${dist.jar}"/>
-                <pathelement location="${build.dir}/testes.jar"/>
+                <pathelement location="${test.classes.dir}"/>
+            </classpath>
+        </java>
+        <java classname="servidor.TestesProtocolo291" fork="true" failonerror="true">
+            <arg value="${test.data.dir}"/>
+            <classpath>
+                <path refid="dependencias"/>
+                <pathelement location="${dist.jar}"/>
+                <pathelement location="${test.classes.dir}"/>
             </classpath>
         </java>
         <java classname="servidor.TestesIntegracao" fork="true" failonerror="true">
@@ -41,22 +48,41 @@
             <classpath>
                 <path refid="dependencias"/>
                 <pathelement location="${dist.jar}"/>
-                <pathelement location="${build.dir}/testes.jar"/>
+                <pathelement location="${test.classes.dir}"/>
             </classpath>
         </java>
-        <java classname="servidor.TestesProtocolo24" fork="true" failonerror="true">
+        <java classname="servidor.TestesEntrega3" fork="true" failonerror="true">
             <arg value="${test.data.dir}"/>
             <classpath>
                 <path refid="dependencias"/>
                 <pathelement location="${dist.jar}"/>
-                <pathelement location="${build.dir}/testes.jar"/>
+                <pathelement location="${test.classes.dir}"/>
+            </classpath>
+        </java>
+        <java classname="cliente.TestesInterface" fork="true" failonerror="true">
+            <arg value="${test.data.dir}"/>
+            <classpath>
+                <path refid="dependencias"/>
+                <pathelement location="${dist.jar}"/>
+                <pathelement location="${test.classes.dir}"/>
+            </classpath>
+        </java>
+        <mkdir dir="${test.data.dir}/servidor-ui"/>
+        <java classname="servidor.TestesInterfaceServidor" fork="true" failonerror="true" dir="${test.data.dir}/servidor-ui">
+            <classpath>
+                <path refid="dependencias"/>
+                <pathelement location="${dist.jar}"/>
+                <pathelement location="${test.classes.dir}"/>
             </classpath>
         </java>
     </target>
     <target name="jar" depends="compile">
         <mkdir dir="${dist.dir}/lib"/>
         <jar destfile="${dist.jar}" basedir="${classes.dir}" manifest="manifest.mf">
-            <manifest><attribute name="Main-Class" value="servidor.ServidorMain"/></manifest>
+            <manifest>
+                <attribute name="Main-Class" value="servidor.ServidorMain"/>
+                <attribute name="Class-Path" value="../lib/gson-2.14.0.jar ../lib/sqlite-jdbc-3.53.2.0.jar lib/gson-2.14.0.jar lib/sqlite-jdbc-3.53.2.0.jar"/>
+            </manifest>
         </jar>
         <copy todir="${dist.dir}/lib">
             <fileset dir="lib" includes="*.jar"/>

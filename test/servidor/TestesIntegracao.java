@@ -1,12 +1,12 @@
 package servidor;
 
-import cliente.ClienteCLI;
 import cliente.Comunicacao;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import comum.Datas;
 import comum.JsonUtil;
 import comum.Mensagens;
+import comum.RegistroMensagens;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
@@ -15,27 +15,26 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Scanner;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import servidor.dao.BancoDAO;
 import servidor.services.Aplicacao;
 
+import static servidor.Ferramentas.array;
+import static servidor.Ferramentas.check;
+import static servidor.Ferramentas.pedido;
+import static servidor.Ferramentas.texto;
+
 public final class TestesIntegracao {
-    private static int verificacoes;
-    private static String admin;
-    private static String joao;
-    private static String maria;
+    private static String tokenAdmin;
+    private static String tokenJoao;
+    private static String salaCorrida;
 
     private TestesIntegracao() {
     }
@@ -43,320 +42,321 @@ public final class TestesIntegracao {
     public static void main(String[] args) throws Exception {
         Path pasta = Path.of(args.length == 0 ? "build/test-data" : args[0]);
         Files.createDirectories(pasta);
-        BancoDAO banco = new BancoDAO("jdbc:sqlite:" + Files.createTempFile(pasta, "integracao-", ".db").toAbsolutePath());
+        BancoDAO banco = new BancoDAO("jdbc:sqlite:" + Files.createTempFile(pasta, "integracao-", ".db"));
         banco.inicializar();
-        Relogio relogio = new Relogio(Instant.parse("2030-01-10T15:00:00Z"));
-        Aplicacao aplicacao = new Aplicacao(banco, relogio);
-        List<String> logs = Collections.synchronizedList(new ArrayList<>());
-        try (ServidorTCP servidor = new ServidorTCP(0, aplicacao, 300_000, logs::add)) {
+        Aplicacao app = new Aplicacao(banco, new Ferramentas.Relogio(
+                java.time.Instant.parse("2030-01-10T15:00:00Z")));
+        try (ServidorTCP servidor = new ServidorTCP(0, app, 300_000, linha -> {
+        })) {
             servidor.iniciar();
-            try (Comunicacao cliente = cliente(servidor.porta())) {
-                contas(cliente);
-                concorrencia(servidor.porta());
-                protocolo(servidor.porta());
-                grandeListagem(cliente);
-                clienteCLI(servidor.porta());
-                clienteAdmin(servidor.porta(), cliente);
-                operacoesRemovidas(cliente);
-                expiracao(cliente, relogio);
+            try (Comunicacao cliente = Ferramentas.cliente(servidor.porta())) {
+                fluxo(cliente);
+                protocolo(servidor.porta(), tokenAdmin);
+                listagemGrande(cliente);
             }
-            logs.forEach(linha -> check(!linha.contains("password=") && !linha.contains(admin)
-                    && !linha.contains(joao) && !linha.contains(maria), "log sem senha ou token completo"));
+            concorrencia(servidor.porta(), app);
+            fechamentoComClienteConectado(app);
+            reconexao(app);
+            logSeguro(banco, pasta);
         }
-        reconexao(aplicacao, logs);
-        System.out.println("Integracao TCP e CLI: " + verificacoes + " verificacoes aprovadas.");
+        System.out.println("Integracao TCP, concorrencia e logs: " + Ferramentas.verificacoes
+                + " verificacoes aprovadas.");
     }
 
-    private static void contas(Comunicacao cliente) throws Exception {
-        esperar(cliente, pedido("register", null, "user", "joao", "email", "joao@email.com", "password", "senha123", "role", "admin"), "201", Mensagens.CADASTRO);
-        esperar(cliente, pedido("register", null, "user", "maria", "email", "maria@email.com", "password", "senha123"), "201", Mensagens.CADASTRO);
-        esperar(cliente, pedido("register", null, "user", "joao", "email", "outro@email.com", "password", "senha123"), "409", Mensagens.E409_cadastrado);
-        esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "errada"), "401", Mensagens.E401_credenciais);
-        esperar(cliente, pedido("login", null, "email", "inexistente@email.com", "password", "errada"), "401", Mensagens.E401_credenciais);
-        JsonObject login = esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "senha123"), "200", Mensagens.LOGIN);
-        joao = texto(login, "token");
-        check(texto(login, "role").equals("user"), "register ignora role admin");
-        admin = texto(esperar(cliente, pedido("login", null, "email", "admin@campus.com", "password", "admin123"), "200", Mensagens.LOGIN), "token");
-        maria = texto(esperar(cliente, pedido("login", null, "email", "maria@email.com", "password", "senha123"), "200", Mensagens.LOGIN), "token");
-        esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "errada"), "401", Mensagens.E401_credenciais);
-        esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "senha123"), "409", Mensagens.E409_sessao_ativa);
-        JsonObject dados = esperar(cliente, pedido("read_user", joao, "user", "admin"), "200", Mensagens.CONSULTA);
-        check(texto(dados, "user").equals("joao") && !dados.has("password") && !dados.has("password_hash") && !dados.has("salt"), "autor pelo token e resposta sem senha");
-        esperar(cliente, pedido("update_user", joao, "user", "joaonovo", "password", "nova123"), "200", Mensagens.USUARIO_ATUALIZADO);
-        check(texto(esperar(cliente, pedido("read_user", joao), "200", Mensagens.CONSULTA), "user").equals("joaonovo"), "renomear preserva token");
-        esperar(cliente, pedido("update_user", joao, "user", "", "password", ""), "400", Mensagens.E400_nada_para_atualizar);
-        esperar(cliente, pedido("update_user", joao, "user", "maria", "password", ""), "409", Mensagens.E409_usuario_em_uso);
-        esperar(cliente, pedido("update_user", joao, "user", "", "password", "", "email", "x@y.com"), "400", Mensagens.E400_dados);
-        esperar(cliente, pedido("delete_user", joao, "password", "errada"), "403", Mensagens.E403_senha_incorreta);
-        esperar(cliente, pedido("read_user", joao), "200", Mensagens.CONSULTA);
-        esperar(cliente, pedido("delete_user", admin, "password", "errada"), "403", Mensagens.E403_senha_incorreta);
-        esperar(cliente, pedido("delete_user", admin, "password", "admin123"), "403", Mensagens.E403_ultimo_admin);
-        esperar(cliente, pedido("admin_update_user", admin, "target_user", "admin", "user", "", "password", "", "role", "user"), "403", Mensagens.E403_ultimo_admin);
-        esperar(cliente, pedido("admin_delete_user", admin, "target_user", "admin"), "403", Mensagens.E403_ultimo_admin);
-        esperar(cliente, pedido("admin_list_users", joao), "403", Mensagens.E403_permissao);
-        esperar(cliente, pedido("admin_read_user", admin, "target_user", "ninguem"), "404", Mensagens.E404_usuario);
-        esperar(cliente, pedido("admin_read_user", joao, "target_user", "ninguem"), "403", Mensagens.E403_permissao);
-        esperar(cliente, pedido("admin_update_user", admin, "target_user", "maria", "user", "", "password", "", "role", "admin"), "200", Mensagens.USUARIO_ATUALIZADO);
-        esperar(cliente, pedido("admin_list_users", maria), "200", Mensagens.CONSULTA);
-        esperar(cliente, pedido("admin_update_user", admin, "target_user", "maria", "user", "", "password", "", "role", "user"), "200", Mensagens.USUARIO_ATUALIZADO);
-        esperar(cliente, pedido("admin_list_users", maria), "403", Mensagens.E403_permissao);
-        esperar(cliente, pedido("register", null, "user", "temporario", "email", "temporario@email.com", "password", "abc"), "201", Mensagens.CADASTRO);
-        esperar(cliente, pedido("admin_read_user", admin, "target_user", "temporario"), "200", Mensagens.CONSULTA);
-        esperar(cliente, pedido("admin_update_user", admin, "target_user", "temporario", "user", "tempnovo", "password", "nova", "role", ""), "200", Mensagens.USUARIO_ATUALIZADO);
-        String tokenTemp = texto(esperar(cliente, pedido("login", null, "email", "temporario@email.com", "password", "nova"), "200", Mensagens.LOGIN), "token");
-        esperar(cliente, pedido("admin_delete_user", admin, "target_user", "tempnovo"), "200", Mensagens.USUARIO_REMOVIDO);
-        esperar(cliente, pedido("read_user", tokenTemp), "401", Mensagens.E401_token);
-        esperar(cliente, pedido("logout", joao), "200", Mensagens.LOGOUT);
-        esperar(cliente, pedido("logout", joao), "401", Mensagens.E401_token);
-        esperar(cliente, pedido("read_user", joao), "401", Mensagens.E401_token);
-        esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "senha123"), "401", Mensagens.E401_credenciais);
-        String anterior = joao;
-        joao = texto(esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "nova123"), "200", Mensagens.LOGIN), "token");
-        check(!joao.equals(anterior), "token nao reutilizado");
-        System.out.println("Contas: cadastro, consulta, login, logout, atualizacao e exclusao validados.");
+    private static void fluxo(Comunicacao cliente) throws Exception {
+        Ferramentas.esperar(cliente, pedido("register", null, "user", "joao", "email",
+                "joao@email.com", "password", "senha123"), "201", Mensagens.CADASTRO);
+        tokenAdmin = texto(Ferramentas.esperar(cliente, pedido("login", null, "email",
+                "admin@admin.com", "password", "admin"), "200", Mensagens.LOGIN), "token");
+        tokenJoao = texto(Ferramentas.esperar(cliente, pedido("login", null, "email",
+                "joao@email.com", "password", "senha123"), "200", Mensagens.LOGIN), "token");
+
+        JsonObject criar = pedido("create_room", tokenAdmin, "name", "Sala Integracao", "capacity", "10",
+                "location", "Bloco A");
+        criar.add("resources", array("projetor", "tv"));
+        criar.add("slots", array("2M1", "2M2", "2M3", "3T1", "3T2"));
+        String sala = texto(Ferramentas.esperar(cliente, criar, "201", Mensagens.SALA_CRIADA), "room_id");
+
+        JsonObject reservar = pedido("create_reservation", tokenJoao, "room_id", sala,
+                "date", "2030-01-14", "start_time", "07:30", "end_time", "09:10",
+                "topic", "Reuniao", "participants", "6");
+        String reserva = texto(Ferramentas.esperar(cliente, reservar, "201", Mensagens.RESERVA_CRIADA),
+                "reservation_id");
+        JsonObject agenda = Ferramentas.esperar(cliente, pedido("read_room", tokenJoao, "room_id", sala,
+                "date", "2030-01-14"), "200", Mensagens.CONSULTA);
+        check(agenda.getAsJsonArray("agenda").size() == 3, "agenda TCP com tres horarios");
+        check(texto(agenda.getAsJsonArray("agenda").get(0).getAsJsonObject(), "reservation_id")
+                .equals(reserva), "agenda TCP com reservation_id do dono");
+
+        JsonObject lista = Ferramentas.esperar(cliente, pedido("list_rooms", tokenJoao, "date",
+                "2030-01-14", "start_time", "07:30", "end_time", "09:10"), "200", Mensagens.CONSULTA);
+        check(texto(lista.getAsJsonArray("rooms").get(0).getAsJsonObject(), "available").equals("false"),
+                "list_rooms TCP com available");
+        Ferramentas.esperar(cliente, pedido("read_reservation", tokenJoao, "reservation_id", reserva),
+                "200", Mensagens.CONSULTA);
+        Ferramentas.esperar(cliente, pedido("delete_reservation", tokenJoao, "reservation_id", reserva),
+                "200", Mensagens.RESERVA_REMOVIDA);
+        Ferramentas.esperar(cliente, pedido("delete_room", tokenAdmin, "room_id", sala),
+                "200", Mensagens.SALA_REMOVIDA);
+
+        JsonObject criarCorrida = pedido("create_room", tokenAdmin, "name", "Sala Corrida", "capacity", "10",
+                "location", "Bloco C");
+        criarCorrida.add("resources", array());
+        criarCorrida.add("slots", array("2M1", "2M2"));
+        salaCorrida = texto(Ferramentas.esperar(cliente, criarCorrida, "201", Mensagens.SALA_CRIADA),
+                "room_id");
+        System.out.println("TCP: fluxo de contas, sala, reserva, agenda e cancelamento validado.");
     }
 
-    private static void concorrencia(int porta) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(8);
-        try {
-            for (String op : List.of("register", "login")) {
-                CountDownLatch largada = new CountDownLatch(1);
-                List<Future<JsonObject>> resultados = new ArrayList<>();
-                for (int i = 0; i < 8; i++) {
-                    resultados.add(pool.submit(() -> {
-                        try (Comunicacao cliente = cliente(porta)) {
-                            JsonObject requisicao = pedido(op, null, "email", "paralelo@email.com", "password", "abc");
-                            if (op.equals("register")) {
-                                requisicao.addProperty("user", "paralelo");
-                            }
-                            largada.await();
-                            return cliente.enviar(requisicao);
-                        }
-                    }));
-                }
-                largada.countDown();
-                int sucessos = 0;
-                for (Future<JsonObject> futuro : resultados) {
-                    JsonObject resposta = futuro.get(20, TimeUnit.SECONDS);
-                    String status = texto(resposta, "status");
-                    if (status.equals(op.equals("register") ? "201" : "200")) {
-                        sucessos++;
-                    } else {
-                        check(status.equals("409"), op + " concorrente deve retornar conflito");
-                    }
-                }
-                check(sucessos == 1, "apenas um " + op + " aceito em oito conexoes concorrentes");
-            }
-        } finally {
-            pool.shutdownNow();
-            check(pool.awaitTermination(5, TimeUnit.SECONDS), "pool concorrente encerrado");
-        }
-        System.out.println("Concorrencia TCP: cadastro unico e sessao unica preservados.");
-    }
-
-    private static void protocolo(int porta) throws Exception {
+    private static void protocolo(int porta, String token) throws Exception {
         try (Socket socket = new Socket("127.0.0.1", porta)) {
-            socket.setSoTimeout(10000);
-            BufferedReader leitor = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            for (String invalida : List.of("{", "[]", "null", "{\"op\":3}", "{\"op\":\"LOGIN\"}", "{op:'login'}")) {
-                enviarLinha(socket, invalida);
+            socket.setSoTimeout(10_000);
+            BufferedReader leitor = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                    StandardCharsets.UTF_8));
+            for (String invalida : List.of("{", "[]", "42", "null", "{}", "{\"op\":3}", "{op:'login'}")) {
+                enviar(socket, invalida);
                 JsonObject resposta = JsonUtil.lerObjeto(leitor.readLine());
-                check(texto(resposta, "op").equals("error") && texto(resposta, "status").equals("400"), "JSON/op invalidos respondidos");
+                check(texto(resposta, "op").equals("error") && texto(resposta, "status").equals("400")
+                        && texto(resposta, "message").equals(Mensagens.E400_requisicao),
+                        "linha invalida responde error: " + invalida);
             }
-            String base = JsonUtil.escrever(pedido("read_user", joao));
-            enviarLinha(socket, base + " ".repeat(8191 - base.getBytes(StandardCharsets.UTF_8).length));
-            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "status").equals("200"), "8192 bytes incluindo LF aceitos");
-            enviarLinha(socket, base + " ".repeat(8192 - base.getBytes(StandardCharsets.UTF_8).length));
-            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "message").equals(Mensagens.E400_tamanho), "8193 bytes rejeitados");
-            socket.getOutputStream().write(new byte[]{(byte) 0xC3, (byte) 0x28, 10});
+            for (String desconhecida : List.of("{\"op\":\"LOGIN\"}", "{\"op\":\"login_response\"}",
+                    "{\"op\":\"reservar_tudo\"}")) {
+                enviar(socket, desconhecida);
+                JsonObject resposta = JsonUtil.lerObjeto(leitor.readLine());
+                check(texto(resposta, "message").equals(Mensagens.E400_operacao),
+                        "op desconhecida responde operacao: " + desconhecida);
+            }
+
+            String base = JsonUtil.escrever(pedido("read_user", token));
+            int bytes = base.getBytes(StandardCharsets.UTF_8).length;
+            enviar(socket, base + " ".repeat(8191 - bytes));
+            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "status").equals("200"),
+                    "8192 bytes incluindo LF aceitos");
+            enviar(socket, base + " ".repeat(8192 - bytes));
+            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "message").equals(Mensagens.E400_tamanho),
+                    "8193 bytes rejeitados");
+            socket.getOutputStream().write(new byte[]{(byte) 0xC3, 0x28, 10});
             socket.getOutputStream().flush();
-            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "message").equals(Mensagens.E400_requisicao), "UTF8 invalido rejeitado");
-            enviarLinha(socket, base + "\n" + base + "\n" + base);
+            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "message").equals(Mensagens.E400_requisicao),
+                    "UTF-8 invalido rejeitado");
+
+            enviar(socket, base + "\n" + base + "\n" + base);
             for (int i = 0; i < 3; i++) {
-                check(texto(JsonUtil.lerObjeto(leitor.readLine()), "status").equals("200"), "uma resposta por linha apos erro");
+                check(texto(JsonUtil.lerObjeto(leitor.readLine()), "status").equals("200"),
+                        "uma resposta por linha e conexao aberta depois de erro");
             }
-            String unicode = "{\"op\":\"read_user\",\"token\":\"" + joao + "\",\"extra\":\"" + "\u00e9".repeat(4200) + "\"}";
-            enviarLinha(socket, unicode);
-            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "message").equals(Mensagens.E400_tamanho), "limite em bytes UTF8 e nao caracteres");
+            String grande = "{\"op\":\"read_user\",\"token\":\"" + token + "\",\"extra\":\""
+                    + "\u00e9".repeat(4100) + "\"}";
+            enviar(socket, grande);
+            check(texto(JsonUtil.lerObjeto(leitor.readLine()), "message").equals(Mensagens.E400_tamanho),
+                    "limite medido em bytes UTF-8, nao em caracteres");
         }
+        System.out.println("TCP: framing, limite de 8192 bytes, UTF-8 e op desconhecida validados.");
     }
 
-    private static void grandeListagem(Comunicacao cliente) throws Exception {
-        for (int i = 0; i < 160; i++) {
-            String nome = "listagem" + (char) ('a' + i / 26) + (char) ('a' + i % 26);
-            esperar(cliente, pedido("register", null, "user", nome, "email", nome + "@email.com", "password", "abc"), "201", Mensagens.CADASTRO);
+    private static void listagemGrande(Comunicacao cliente) throws Exception {
+        for (int i = 0; i < 200; i++) {
+            String nome = "u" + (char) ('a' + i / 26) + (char) ('a' + i % 26);
+            Ferramentas.esperar(cliente, pedido("register", null, "user", nome, "email",
+                    nome + "@email.com", "password", "abc"), "201", Mensagens.CADASTRO);
         }
-        JsonObject resposta = esperar(cliente, pedido("admin_list_users", admin), "200", Mensagens.CONSULTA);
-        check(JsonUtil.escrever(resposta).getBytes(StandardCharsets.UTF_8).length > 8192, "cliente recebe listagem maior que 8192 bytes");
-        check(Integer.parseInt(texto(resposta, "count")) == resposta.getAsJsonArray("users").size(), "count corresponde a listagem");
+        JsonObject resposta = Ferramentas.esperar(cliente, pedido("admin_list_users", tokenAdmin),
+                "200", Mensagens.CONSULTA);
+        check(JsonUtil.escrever(resposta).getBytes(StandardCharsets.UTF_8).length > 8192,
+                "cliente recebe listagem maior que 8192 bytes");
+        check(Integer.parseInt(texto(resposta, "count")) == resposta.getAsJsonArray("users").size(),
+                "count corresponde a listagem");
         String anterior = "";
         for (JsonElement elemento : resposta.getAsJsonArray("users")) {
             String atual = texto(elemento.getAsJsonObject(), "user");
             check(anterior.compareTo(atual) <= 0, "usuarios ordenados por nome");
             anterior = atual;
         }
+        System.out.println("TCP: resposta de listagem maior que 8192 bytes lida pelo cliente.");
     }
 
-    private static void clienteCLI(int porta) throws Exception {
-        String roteiro = String.join("\n", "1", "ciclo", "ciclo_teste@alunos.utfpr.edu.br", "senha123", "2", "ciclo_teste@alunos.utfpr.edu.br", "senha123",
-                "9", "10", "", "", "n", "9", "10", "ciclonovo", "nova123", "9", "12", "2", "ciclo_teste@alunos.utfpr.edu.br", "nova123", "11", "errada",
-                "9", "11", "nova123", "0", "");
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        try (Comunicacao comunicacao = cliente(porta); PrintStream saida = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
-            new ClienteCLI(new Scanner(roteiro), saida, comunicacao, null).executar();
+    private static void concorrencia(int porta, Aplicacao app) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            CountDownLatch cadastro = new CountDownLatch(1);
+            List<Future<JsonObject>> resultados = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                resultados.add(pool.submit(() -> {
+                    try (Comunicacao cliente = Ferramentas.cliente(porta)) {
+                        JsonObject requisicao = pedido("register", null, "user", "paralelo",
+                                "email", "paralelo@email.com", "password", "abc");
+                        cadastro.await();
+                        return cliente.enviar(requisicao);
+                    }
+                }));
+            }
+            cadastro.countDown();
+            int sucessos = contar(resultados, "201");
+            check(sucessos == 1, "apenas um cadastro concorrente aceito");
+
+            CountDownLatch autenticacao = new CountDownLatch(1);
+            List<Future<JsonObject>> logins = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                logins.add(pool.submit(() -> {
+                    try (Comunicacao cliente = Ferramentas.cliente(porta)) {
+                        JsonObject requisicao = pedido("login", null, "email", "paralelo@email.com",
+                                "password", "abc");
+                        autenticacao.await();
+                        return cliente.enviar(requisicao);
+                    }
+                }));
+            }
+            autenticacao.countDown();
+            int autenticados = contar(logins, "200");
+            check(autenticados == 1, "apenas um login concorrente aceito");
+
+            CountDownLatch reserva = new CountDownLatch(1);
+            List<Future<JsonObject>> reservas = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                reservas.add(pool.submit(() -> {
+                    try (Comunicacao cliente = Ferramentas.cliente(porta)) {
+                        JsonObject requisicao = pedido("create_reservation", tokenJoao, "room_id", salaCorrida,
+                                "date", "2030-01-14", "start_time", "07:30", "end_time", "08:20",
+                                "topic", "Corrida", "participants", "2");
+                        reserva.await();
+                        return cliente.enviar(requisicao);
+                    }
+                }));
+            }
+            reserva.countDown();
+            int reservadas = contar(reservas, "201");
+            check(reservadas == 1, "apenas uma reserva concorrente aceita");
+        } finally {
+            pool.shutdownNow();
+            check(pool.awaitTermination(10, TimeUnit.SECONDS), "pool concorrente encerrado");
         }
-        String tela = buffer.toString(StandardCharsets.UTF_8);
-        for (String mensagem : List.of(Mensagens.CADASTRO, Mensagens.LOGIN, Mensagens.CONSULTA,
-                Mensagens.USUARIO_ATUALIZADO, Mensagens.LOGOUT, Mensagens.E403_senha_incorreta, Mensagens.USUARIO_REMOVIDO)) {
-            check(tela.contains(mensagem), "cliente CLI executa " + mensagem);
-        }
-        check(!tela.contains("Salas:") && !tela.contains("Reservas:"), "menu comum somente usuarios");
-        check(tela.contains("user: ciclonovo"), "CLI le cadastro atualizado");
-        check(!tela.contains("Opcao invalida") && !tela.contains("Entrada encerrada"), "roteiro completo do cliente sem desvio");
-        check(tela.chars().allMatch(c -> c < 128), "console sem acentos e emojis");
-        try (Comunicacao cliente = cliente(porta)) {
-            esperar(cliente, pedido("login", null, "email", "ciclo_teste@alunos.utfpr.edu.br", "password", "nova123"), "401", Mensagens.E401_credenciais);
-        }
-        System.out.println("Itens a-l: cliente CLI real executou cadastro, leitura, login, logout, atualizacao e exclusao por TCP.");
+        System.out.println("TCP: cadastro unico, sessao unica e reserva unica sob concorrencia.");
     }
 
-    private static void expiracao(Comunicacao cliente, Relogio relogio) throws Exception {
-        relogio.avancar(1800);
-        esperar(cliente, pedido("read_user", joao), "401", Mensagens.E401_token);
-        esperar(cliente, pedido("login", null, "email", "joao@email.com", "password", "nova123"), "200", Mensagens.LOGIN);
-        esperar(cliente, pedido("read_user", joao), "401", Mensagens.E401_token);
-        esperar(cliente, pedido("update_user", "b".repeat(64), "user", "invalido1", "password", ""), "400", Mensagens.E400_dados);
-        esperar(cliente, pedido("read_user", "b".repeat(64)), "401", Mensagens.E401_token);
-        esperar(cliente, pedido("update_user", "x", "user", "invalido1"), "400", Mensagens.E400_token);
-    }
-
-    private static void clienteAdmin(int porta, Comunicacao controle) throws Exception {
-        esperar(controle, pedido("logout", admin), "200", Mensagens.LOGOUT);
-        String roteiro = String.join("\n", "1", "administrado", "administrado@email.com", "abc", "2", "admin@campus.com", "admin123",
-                "24", "25", "administrado", "26", "administrado", "novonome", "nova", "", "25", "novonome",
-                "27", "novonome", "25", "ausente", "12", "0", "");
-        String tela = rodarCLI(porta, roteiro);
-        for (String mensagem : List.of(Mensagens.CADASTRO, Mensagens.LOGIN, Mensagens.CONSULTA,
-                Mensagens.USUARIO_ATUALIZADO, Mensagens.USUARIO_REMOVIDO, Mensagens.E404_usuario, Mensagens.LOGOUT,
-                "user: novonome", "Total:")) {
-            check(tela.contains(mensagem), "CLI admin: " + mensagem);
+    private static int contar(List<Future<JsonObject>> resultados, String status) throws Exception {
+        int contagem = 0;
+        for (Future<JsonObject> futuro : resultados) {
+            JsonObject resposta = futuro.get(20, TimeUnit.SECONDS);
+            String situacao = texto(resposta, "status");
+            check(situacao.equals(status) || situacao.equals("409") || situacao.equals("500"),
+                    "status concorrente esperado: " + resposta);
+            check(!situacao.equals("500"), "sem erro interno na concorrencia");
+            if (situacao.equals(status)) {
+                contagem++;
+            }
         }
-        check(!tela.contains("Opcao invalida") && !tela.contains("Entrada encerrada"), "CLI admin completo");
-        check(!tela.contains("Salas:") && !tela.contains("Reservas:") && !tela.contains("room_id"), "menu admin somente usuarios");
-        admin = texto(esperar(controle, pedido("login", null, "email", "admin@campus.com", "password", "admin123"), "200", Mensagens.LOGIN), "token");
+        return contagem;
     }
 
-    private static void operacoesRemovidas(Comunicacao cliente) throws Exception {
-        for (String op : List.of("create_room", "list_rooms", "read_room", "update_room", "delete_room", "check_availability",
-                "create_reservation", "list_reservations", "read_reservation", "update_reservation", "delete_reservation")) {
-            JsonObject resposta = cliente.enviar(pedido(op, admin));
-            check(texto(resposta, "op").equals("error") && texto(resposta, "status").equals("400")
-                    && texto(resposta, "message").equals(Mensagens.E400_operacao), "operacao removida: " + op);
+    private static void fechamentoComClienteConectado(Aplicacao app) throws Exception {
+        ServidorTCP servidor = new ServidorTCP(0, app, 300_000, linha -> {
+        });
+        servidor.iniciar();
+        Comunicacao cliente = Ferramentas.cliente(servidor.porta());
+        try {
+            Thread fechamento = new Thread(servidor::close, "fechamento-teste");
+            fechamento.setDaemon(true);
+            fechamento.start();
+            fechamento.join(5000);
+            check(!fechamento.isAlive(), "servidor fecha mesmo com cliente conectado e ocioso");
+        } finally {
+            cliente.close();
+            servidor.close();
         }
+        System.out.println("TCP: encerramento do servidor com cliente ocioso validado.");
     }
 
-    private static String rodarCLI(int porta, String roteiro) throws Exception {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        try (Comunicacao comunicacao = cliente(porta); PrintStream saida = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
-            new ClienteCLI(new Scanner(roteiro), saida, comunicacao, null).executar();
-        }
-        return buffer.toString(StandardCharsets.UTF_8);
-    }
-
-    private static void reconexao(Aplicacao aplicacao, List<String> logs) throws Exception {
+    private static void reconexao(Aplicacao app) throws Exception {
         CountDownLatch expirou = new CountDownLatch(1);
-        try (ServidorTCP servidor = new ServidorTCP(0, aplicacao, 150, texto -> {
-            logs.add(texto);
-            if (texto.contains("inatividade")) {
+        List<String> eventos = Collections.synchronizedList(new ArrayList<>());
+        try (ServidorTCP servidor = new ServidorTCP(0, app, 150, linha -> {
+            eventos.add(linha);
+            if (linha.contains("inatividade")) {
                 expirou.countDown();
             }
         })) {
             servidor.iniciar();
-            try (Comunicacao cliente = cliente(servidor.porta())) {
-                String token = texto(esperar(cliente, pedido("login", null, "email", "maria@email.com", "password", "senha123"), "200", Mensagens.LOGIN), "token");
-                check(expirou.await(5, TimeUnit.SECONDS), "conexao encerrada por timeout reduzido no teste");
-                esperar(cliente, pedido("read_user", token), "200", Mensagens.CONSULTA);
-                esperar(cliente, pedido("logout", token), "200", Mensagens.LOGOUT);
+            try (Comunicacao cliente = new Comunicacao("127.0.0.1", servidor.porta(), eventos::add)) {
+                cliente.conectar();
+                Ferramentas.esperar(cliente, pedido("register", null, "user", "reconectar", "email",
+                        "reconectar@email.com", "password", "abc"), "201", Mensagens.CADASTRO);
+                String token = texto(Ferramentas.esperar(cliente, pedido("login", null, "email",
+                        "reconectar@email.com", "password", "abc"), "200", Mensagens.LOGIN), "token");
+                check(expirou.await(5, TimeUnit.SECONDS), "servidor fechou socket por inatividade");
+                Ferramentas.esperar(cliente, pedido("read_user", token), "200", Mensagens.CONSULTA);
+                check(eventos.stream().anyMatch(linha -> linha.contains("reconectando")),
+                        "cliente reconecta e reenvia");
+                Ferramentas.esperar(cliente, pedido("logout", token), "200", Mensagens.LOGOUT);
             }
         }
+        System.out.println("TCP: reconexao e logout depois de inatividade validados.");
     }
 
-    private static Comunicacao cliente(int porta) throws Exception {
-        Comunicacao cliente = new Comunicacao("127.0.0.1", porta, linha -> {});
-        cliente.conectar();
-        return cliente;
-    }
-
-    private static JsonObject pedido(String op, String token, String... campos) {
-        JsonObject pedido = JsonUtil.requisicao(op);
-        if (token != null) {
-            pedido.addProperty("token", token);
+    private static void logSeguro(BancoDAO banco, Path pasta) throws Exception {
+        Path logCliente = Files.createTempFile(pasta, "cliente-log-", ".txt");
+        Path logServidor = Files.createTempFile(pasta, "servidor-log-", ".txt");
+        ByteArrayOutputStream telaCliente = new ByteArrayOutputStream();
+        ByteArrayOutputStream telaServidor = new ByteArrayOutputStream();
+        String token;
+        try (PrintStream outC = new PrintStream(telaCliente, true, StandardCharsets.UTF_8);
+                PrintStream outS = new PrintStream(telaServidor, true, StandardCharsets.UTF_8);
+                ServidorTCP servidor = new ServidorTCP(0, new Aplicacao(banco), 300_000,
+                        new RegistroMensagens(logServidor, outS, "SERVIDOR"))) {
+            servidor.iniciar();
+            try (Comunicacao cliente = new Comunicacao("127.0.0.1", servidor.porta(),
+                    new RegistroMensagens(logCliente, outC, "CLIENTE"))) {
+                cliente.conectar();
+                Ferramentas.esperar(cliente, pedido("register", null, "user", "logado", "email",
+                        "logado@email.com", "password", "segredo123"), "201", Mensagens.CADASTRO);
+                token = texto(Ferramentas.esperar(cliente, pedido("login", null, "email",
+                        "logado@email.com", "password", "segredo123"), "200", Mensagens.LOGIN), "token");
+                Ferramentas.esperar(cliente, pedido("logout", token), "200", Mensagens.LOGOUT);
+            }
         }
-        for (int i = 0; i < campos.length; i += 2) {
-            pedido.addProperty(campos[i], campos[i + 1]);
+        String arquivoCliente = Files.readString(logCliente);
+        String arquivoServidor = Files.readString(logServidor);
+        check(arquivoCliente.equals(telaCliente.toString(StandardCharsets.UTF_8)), "arquivo e console cliente");
+        check(arquivoServidor.equals(telaServidor.toString(StandardCharsets.UTF_8)), "arquivo e console servidor");
+        for (String log : List.of(arquivoCliente, arquivoServidor)) {
+            check(log.contains("RECEBIDO") && log.contains("ENVIADO"), "log com as duas direcoes");
+            check(!log.contains("segredo123") && !log.contains(token), "log sem senha e sem token completo");
+            check(log.contains("[oculto]") && log.contains("login_response"), "senha oculta no log");
         }
-        return pedido;
+        JsonObject mensagem = pedido("login", null, "email", "logado@email.com", "password", "segredo123");
+        String filtrada = RegistroMensagens.mensagem(mensagem);
+        check(!filtrada.contains("segredo123") && filtrada.contains("[oculto]"), "filtro de senha do log");
+        JsonObject sala = pedido("read_room_response", token, "room_id", "1", "password", "segredo123");
+        sala.add("resources", array("projetor", "tv"));
+        sala.add("slots", array("2M1", "2M2"));
+        JsonObject horario = new JsonObject();
+        horario.addProperty("slot", "2M1");
+        horario.addProperty("slot_status", "indisponivel");
+        horario.addProperty("user", "logado");
+        horario.addProperty("start_time", "07:30");
+        horario.addProperty("end_time", "08:20");
+        horario.addProperty("reservation_id", "1");
+        JsonArray agenda = new JsonArray();
+        agenda.add(horario);
+        sala.add("agenda", agenda);
+        JsonObject logSala = JsonUtil.lerObjeto(RegistroMensagens.mensagem(sala));
+        check(sala.get("slots").equals(logSala.get("slots")), "log preserva horarios da sala");
+        check(sala.get("resources").equals(logSala.get("resources")), "log preserva recursos da sala");
+        check(agenda.equals(logSala.get("agenda")), "log preserva agenda, status, autor e horario da reserva");
+        JsonObject listagem = pedido("list_rooms_response", null);
+        JsonArray salas = new JsonArray();
+        salas.add(sala);
+        listagem.add("rooms", salas);
+        String logLista = RegistroMensagens.mensagem(listagem);
+        JsonObject salaListada = JsonUtil.lerObjeto(logLista).getAsJsonArray("rooms").get(0).getAsJsonObject();
+        check(sala.get("slots").equals(salaListada.get("slots")), "log preserva slots dentro de rooms");
+        check(sala.get("resources").equals(salaListada.get("resources")), "log preserva recursos dentro de rooms");
+        check(!logLista.contains(token) && !logLista.contains("segredo123"), "log aninhado continua ocultando segredos");
+        System.out.println("Logs: senhas e tokens protegidos e arquivo igual ao console.");
     }
 
-    private static JsonObject esperar(Comunicacao cliente, JsonObject pedido, String status, String mensagem) throws Exception {
-        JsonObject resposta = cliente.enviar(pedido);
-        check(texto(resposta, "status").equals(status) && texto(resposta, "message").equals(mensagem),
-                texto(pedido, "op") + " esperado=" + status + "/" + mensagem + " recebido=" + resposta);
-        check(texto(resposta, "op").equals(texto(pedido, "op") + "_response"), "nome da resposta");
-        strings(resposta);
-        return resposta;
-    }
-
-    private static void strings(JsonElement elemento) {
-        if (elemento.isJsonObject()) {
-            elemento.getAsJsonObject().entrySet().forEach(e -> strings(e.getValue()));
-        } else if (elemento.isJsonArray()) {
-            elemento.getAsJsonArray().forEach(TestesIntegracao::strings);
-        } else {
-            check(JsonUtil.ehString(elemento), "valor escalar string no protocolo");
-        }
-    }
-
-    private static void enviarLinha(Socket socket, String texto) throws Exception {
+    private static void enviar(Socket socket, String texto) throws Exception {
         socket.getOutputStream().write((texto + "\n").getBytes(StandardCharsets.UTF_8));
         socket.getOutputStream().flush();
-    }
-
-    private static String texto(JsonObject objeto, String campo) {
-        return JsonUtil.texto(objeto, campo);
-    }
-
-    private static void check(boolean condicao, String mensagem) {
-        if (!condicao) {
-            throw new AssertionError(mensagem);
-        }
-        verificacoes++;
-    }
-
-    private static final class Relogio extends Clock {
-        private final AtomicReference<Instant> instante;
-
-        private Relogio(Instant instante) {
-            this.instante = new AtomicReference<>(instante);
-        }
-
-        void avancar(long segundos) {
-            instante.updateAndGet(valor -> valor.plusSeconds(segundos));
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return Datas.FUSO;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return instante.get();
-        }
     }
 }

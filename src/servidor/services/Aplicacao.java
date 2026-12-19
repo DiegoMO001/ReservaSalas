@@ -18,36 +18,51 @@ public final class Aplicacao {
     public record Resultado(JsonObject resposta, String autor) {
     }
 
+    private static final Set<String> PUBLICAS = Set.of("register", "login");
     private static final Set<String> ALTERAM_CONTAS = Set.of("register", "update_user", "delete_user",
             "admin_update_user", "admin_delete_user");
     private final Locks locks = new Locks();
+    private final WhitelistAdmin whitelist = new WhitelistAdmin();
     private final ContaService contas;
+    private final ReservaService reservas;
+    private final Clock relogio;
 
     public Aplicacao(BancoDAO banco) {
         this(banco, Datas.RELOGIO);
     }
 
     public Aplicacao(BancoDAO banco, Clock relogio) {
-        contas = new ContaService(banco, locks, relogio.withZone(Datas.FUSO));
+        this.relogio = relogio.withZone(Datas.FUSO);
+        contas = new ContaService(banco, locks, this.relogio, whitelist);
+        reservas = new ReservaService(banco, locks, this.relogio);
     }
 
     public Resultado processar(JsonObject pedido) {
         String op = null;
         String user = null;
         try {
-            op = Validacao.validar(pedido);
+            op = Validacao.validar(pedido, relogio);
             Lock lock = ALTERAM_CONTAS.contains(op) ? locks.contas.writeLock() : locks.contas.readLock();
             lock.lock();
             try {
                 Usuario autor = null;
-                if (!op.equals("register") && !op.equals("login")) {
-                    autor = contas.autenticar(op, JsonUtil.texto(pedido, "token"));
+                boolean admin = false;
+                if (!PUBLICAS.contains(op)) {
+                    String token = JsonUtil.texto(pedido, "token");
+                    autor = contas.autenticar(op, token);
                     user = autor.user();
-                    if (op.startsWith("admin_") && !autor.admin()) {
+                    admin = contas.tokenAdmin(token, autor);
+                    boolean exigeAdmin = Validacao.exigeAdmin(op) || (op.equals("list_reservations")
+                            && pedido.has("scope") && "all".equals(JsonUtil.texto(pedido, "scope")));
+                    if (exigeAdmin && !admin) {
                         throw new ErroProtocolo(op, "403", Mensagens.E403_permissao);
                     }
                 }
-                JsonObject resposta = contas.executar(op, pedido, autor);
+                boolean conta = op.equals("register") || op.equals("login") || op.equals("logout")
+                        || op.endsWith("_user") || op.equals("admin_list_users");
+                JsonObject resposta = conta
+                        ? contas.executar(op, pedido, autor)
+                        : reservas.executar(op, pedido, autor, admin);
                 if (op.equals("login") && JsonUtil.texto(resposta, "status").equals("200")) {
                     user = contas.userDoLogin(pedido);
                 } else if (op.equals("register")) {

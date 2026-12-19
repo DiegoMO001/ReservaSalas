@@ -21,17 +21,36 @@ public final class ContaService {
     private final SessionDAO sessoes;
     private final Locks locks;
     private final Clock relogio;
+    private final WhitelistAdmin whitelist;
 
-    public ContaService(BancoDAO banco, Locks locks, Clock relogio) {
+    public ContaService(BancoDAO banco, Locks locks, Clock relogio, WhitelistAdmin whitelist) {
         usuarios = new UserDAO(banco);
         sessoes = new SessionDAO(banco);
         this.locks = locks;
         this.relogio = relogio;
+        this.whitelist = whitelist;
     }
 
     public Usuario autenticar(String op, String token) throws SQLException {
-        return sessoes.autenticarERenovar(token, relogio.instant())
-                .orElseThrow(() -> new ErroProtocolo(op, "401", Mensagens.E401_token));
+        var autor = sessoes.autenticarERenovar(token, relogio.instant());
+        if (autor.isEmpty()) {
+            whitelist.sair(token);
+            throw new ErroProtocolo(op, "401", Mensagens.E401_token);
+        }
+        return autor.get();
+    }
+
+    /**
+     * Sincroniza a whitelist com o role atual do banco e responde se o token
+     * tem poder de admin. Um role enviado pelo cliente nunca e considerado.
+     */
+    public boolean tokenAdmin(String token, Usuario autor) {
+        if (autor.admin()) {
+            whitelist.entrar(token, autor.id());
+            return true;
+        }
+        whitelist.sair(token);
+        return false;
     }
 
     public JsonObject executar(String op, JsonObject pedido, Usuario autor) throws SQLException {
@@ -40,8 +59,10 @@ public final class ContaService {
             case "login" -> login(pedido);
             case "logout" -> {
                 if (!sessoes.invalidar(JsonUtil.texto(pedido, "token"))) {
+                    whitelist.sair(JsonUtil.texto(pedido, "token"));
                     throw new ErroProtocolo(op, "401", Mensagens.E401_token);
                 }
+                whitelist.sair(JsonUtil.texto(pedido, "token"));
                 yield JsonUtil.resposta(op, "200", Mensagens.LOGOUT);
             }
             case "read_user", "admin_read_user" -> {
@@ -92,6 +113,9 @@ public final class ContaService {
             }
             Sessao sessao = sessoes.criarSeLivre(usuario.id(), relogio.instant())
                     .orElseThrow(() -> new ErroProtocolo("login", "409", Mensagens.E409_sessao_ativa));
+            if (usuario.admin()) {
+                whitelist.entrar(sessao.token(), usuario.id());
+            }
             JsonObject resposta = JsonUtil.resposta("login", "200", Mensagens.LOGIN);
             resposta.addProperty("token", sessao.token());
             resposta.addProperty("role", usuario.role());
@@ -129,6 +153,7 @@ public final class ContaService {
             }
             throw ex;
         }
+        sincronizarWhitelist(alvo.id(), role.equals("admin"));
         return JsonUtil.resposta(op, "200", Mensagens.USUARIO_ATUALIZADO);
     }
 
@@ -138,7 +163,17 @@ public final class ContaService {
         }
         protegerUltimoAdmin(op, alvo);
         usuarios.remover(alvo.id());
+        whitelist.removerDoUsuario(alvo.id());
         return JsonUtil.resposta(op, "200", Mensagens.USUARIO_REMOVIDO);
+    }
+
+    private void sincronizarWhitelist(long userId, boolean admin) throws SQLException {
+        if (admin) {
+            var token = sessoes.tokenAtivoDoUsuario(userId, relogio.instant());
+            token.ifPresent(valor -> whitelist.entrar(valor, userId));
+        } else {
+            whitelist.removerDoUsuario(userId);
+        }
     }
 
     private void protegerUltimoAdmin(String op, Usuario alvo) throws SQLException {

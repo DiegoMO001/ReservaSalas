@@ -84,10 +84,18 @@ public final class ServidorTCP implements AutoCloseable {
             } catch (IOException ex) {
             }
             handlers.forEach(ClientHandler::parar);
+            // Fecha os sockets: shutdownInput sozinho nao acorda uma leitura
+            // bloqueada em todas as plataformas (visto no Windows).
+            handlers.forEach(ClientHandler::fechar);
             conexoes.shutdown();
         }
         try {
-            while (!conexoes.awaitTermination(1, TimeUnit.SECONDS)) {
+            boolean terminou = false;
+            for (int tentativa = 0; tentativa < 5 && !terminou; tentativa++) {
+                terminou = conexoes.awaitTermination(1, TimeUnit.SECONDS);
+            }
+            if (!terminou) {
+                conexoes.shutdownNow();
             }
             if (aceitador != null) {
                 aceitador.join();
